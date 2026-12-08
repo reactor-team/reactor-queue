@@ -126,61 +126,41 @@ describe("CoordinatorClient.mintToken", () => {
   });
 });
 
-describe("CoordinatorClient server-JWT caching", () => {
-  it("reuses a long-lived server JWT across calls (one /tokens mint)", async () => {
+describe("CoordinatorClient server authorization", () => {
+  it("authorizes session, connection, status and stop calls with the API key, minting nothing", async () => {
+    // A session created by another credential (an acquireSession override) is
+    // refused to an unscoped server token, so none of these may use one.
     const { calls } = stubFetch([
-      { status: 200, body: { jwt: "server-jwt", expires_at: Math.floor(Date.now() / 1000) + 600 } },
       { status: 201, body: { session_id: "sess-1" } },
-      { status: 201, body: { session_id: "sess-2" } },
+      { status: 201, body: { connection_id: 1 } },
+      { status: 200, body: { state: "ACTIVE" } },
+      { status: 200, body: {} },
     ]);
     const client = new CoordinatorClient(opts);
     await client.createSession({ model: "helios", webrtcVersion: "1.0" });
-    await client.createSession({ model: "helios", webrtcVersion: "1.0" });
-    expect(calls.filter((c) => c.url.endsWith("/tokens"))).toHaveLength(1);
-  });
-
-  it("re-mints when the cached server JWT is within the skew window", async () => {
-    const nearExpiry = Math.floor(Date.now() / 1000) + 5; // < 30s skew
-    const { calls } = stubFetch([
-      { status: 200, body: { jwt: "jwt-a", expires_at: nearExpiry } },
-      { status: 201, body: { session_id: "sess-1" } },
-      { status: 200, body: { jwt: "jwt-b", expires_at: nearExpiry } },
-      { status: 201, body: { session_id: "sess-2" } },
-    ]);
-    const client = new CoordinatorClient(opts);
-    await client.createSession({ model: "helios", webrtcVersion: "1.0" });
-    await client.createSession({ model: "helios", webrtcVersion: "1.0" });
-    expect(calls.filter((c) => c.url.endsWith("/tokens"))).toHaveLength(2);
+    await client.createConnection("sess-1");
+    await client.getSessionState("sess-1");
+    await client.stopSession("sess-1");
+    expect(calls.filter((c) => c.url.endsWith("/tokens"))).toHaveLength(0);
+    for (const call of calls) {
+      expect((call.init.headers as Record<string, string>)["Authorization"]).toBe("Bearer rk_test");
+    }
   });
 });
 
 describe("CoordinatorClient.getSessionState", () => {
   it("maps a 404 to CLOSED", async () => {
-    stubFetch([
-      { status: 200, body: { jwt: "j", expires_at: Math.floor(Date.now() / 1000) + 600 } },
-      { status: 404, body: "" },
-    ]);
+    stubFetch([{ status: 404, body: "" }]);
     expect(await new CoordinatorClient(opts).getSessionState("sess-1")).toBe("CLOSED");
   });
 
   it("returns the reported state on success", async () => {
-    stubFetch([
-      { status: 200, body: { jwt: "j", expires_at: Math.floor(Date.now() / 1000) + 600 } },
-      { status: 200, body: { state: "ACTIVE" } },
-    ]);
+    stubFetch([{ status: 200, body: { state: "ACTIVE" } }]);
     expect(await new CoordinatorClient(opts).getSessionState("sess-1")).toBe("ACTIVE");
   });
 
   it("returns null on a non-404 error so a transient blip won't free a slot", async () => {
-    stubFetch([
-      { status: 200, body: { jwt: "j", expires_at: Math.floor(Date.now() / 1000) + 600 } },
-      { status: 500, body: "boom" },
-    ]);
-    expect(await new CoordinatorClient(opts).getSessionState("sess-1")).toBeNull();
-  });
-
-  it("returns null when even the JWT mint fails", async () => {
-    stubFetch([{ status: 500, body: "no token" }]);
+    stubFetch([{ status: 500, body: "boom" }]);
     expect(await new CoordinatorClient(opts).getSessionState("sess-1")).toBeNull();
   });
 });
@@ -196,10 +176,7 @@ describe("CoordinatorClient.isTerminal", () => {
 
 describe("CoordinatorClient.createSession", () => {
   it("sends the model + transports body and returns the session id", async () => {
-    const { calls } = stubFetch([
-      { status: 200, body: { jwt: "j", expires_at: Math.floor(Date.now() / 1000) + 600 } },
-      { status: 201, body: { session_id: "sess-42" } },
-    ]);
+    const { calls } = stubFetch([{ status: 201, body: { session_id: "sess-42" } }]);
     const id = await new CoordinatorClient(opts).createSession({
       model: "helios",
       webrtcVersion: "1.0",
@@ -212,20 +189,14 @@ describe("CoordinatorClient.createSession", () => {
   });
 
   it("throws when the response has no session_id", async () => {
-    stubFetch([
-      { status: 200, body: { jwt: "j", expires_at: Math.floor(Date.now() / 1000) + 600 } },
-      { status: 201, body: {} },
-    ]);
+    stubFetch([{ status: 201, body: {} }]);
     await expect(
       new CoordinatorClient(opts).createSession({ model: "helios", webrtcVersion: "1.0" })
     ).rejects.toThrow(/no session_id/);
   });
 
   it("surfaces a quota rejection as a CoordinatorError", async () => {
-    stubFetch([
-      { status: 200, body: { jwt: "j", expires_at: Math.floor(Date.now() / 1000) + 600 } },
-      { status: 429, body: '{"error":"quota_exceeded"}' },
-    ]);
+    stubFetch([{ status: 429, body: '{"error":"quota_exceeded"}' }]);
     const err = await new CoordinatorClient(opts)
       .createSession({ model: "helios", webrtcVersion: "1.0" })
       .catch((e) => e);
@@ -237,10 +208,7 @@ describe("CoordinatorClient.createSession", () => {
 
 describe("CoordinatorClient.createConnection", () => {
   it("returns the server-minted numeric connection id with the WebRTC header", async () => {
-    const { calls } = stubFetch([
-      { status: 200, body: { jwt: "j", expires_at: Math.floor(Date.now() / 1000) + 600 } },
-      { status: 201, body: { connection_id: 7 } },
-    ]);
+    const { calls } = stubFetch([{ status: 201, body: { connection_id: 7 } }]);
     const id = await new CoordinatorClient(opts).createConnection("sess-1");
     expect(id).toBe(7);
     const mint = calls.find((c) => c.url.endsWith("/connections"))!;
@@ -249,20 +217,14 @@ describe("CoordinatorClient.createConnection", () => {
   });
 
   it("raises a 429 CoordinatorError when the session is at its connection cap", async () => {
-    stubFetch([
-      { status: 200, body: { jwt: "j", expires_at: Math.floor(Date.now() / 1000) + 600 } },
-      { status: 429, body: "connections_per_session" },
-    ]);
+    stubFetch([{ status: 429, body: "connections_per_session" }]);
     const err = await new CoordinatorClient(opts).createConnection("sess-1").catch((e) => e);
     expect(err).toBeInstanceOf(CoordinatorError);
     expect(err.status).toBe(429);
   });
 
   it("throws when connection_id is not a number", async () => {
-    stubFetch([
-      { status: 200, body: { jwt: "j", expires_at: Math.floor(Date.now() / 1000) + 600 } },
-      { status: 201, body: { connection_id: "nope" } },
-    ]);
+    stubFetch([{ status: 201, body: { connection_id: "nope" } }]);
     await expect(new CoordinatorClient(opts).createConnection("sess-1")).rejects.toThrow(
       /no connection_id/
     );
@@ -271,18 +233,12 @@ describe("CoordinatorClient.createConnection", () => {
 
 describe("CoordinatorClient.stopSession", () => {
   it("swallows a 404 (already gone)", async () => {
-    stubFetch([
-      { status: 200, body: { jwt: "j", expires_at: Math.floor(Date.now() / 1000) + 600 } },
-      { status: 404, body: "" },
-    ]);
+    stubFetch([{ status: 404, body: "" }]);
     await expect(new CoordinatorClient(opts).stopSession("sess-1")).resolves.toBeUndefined();
   });
 
   it("sends the reason and throws on a real error", async () => {
-    const { calls } = stubFetch([
-      { status: 200, body: { jwt: "j", expires_at: Math.floor(Date.now() / 1000) + 600 } },
-      { status: 500, body: "boom" },
-    ]);
+    const { calls } = stubFetch([{ status: 500, body: "boom" }]);
     const err = await new CoordinatorClient(opts).stopSession("sess-1", "because").catch((e) => e);
     expect(err).toBeInstanceOf(CoordinatorError);
     const del = calls.find((c) => c.init.method === "DELETE")!;

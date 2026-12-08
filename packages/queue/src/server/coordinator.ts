@@ -52,22 +52,14 @@ export interface TokenScope {
  *  3. reads a session's state (`GET /sessions/{id}/runtime`), and
  *  4. stops a session (`DELETE /sessions/{id}`).
  *
- * (2)–(4) need a Bearer JWT. By default the client keeps its own cached
- * "server JWT" (unscoped, minted with a longer TTL) and reuses it across
- * calls; `createSession`/`createConnection` also accept an explicit `jwt` so
- * a session can be created *by* a scoped token, binding it to that token's
- * grant.
+ * (2)–(4) and connection registration authenticate with the API key as a
+ * Bearer token (see {@link CoordinatorClient.serverAuthorization}).
  */
 export class CoordinatorClient {
   private readonly baseUrl: string;
   private readonly apiKey: string;
   private readonly apiVersion: number;
   private readonly webrtcVersion: string;
-
-  private serverJwt: { jwt: string; expiresAt: number } | null = null;
-  /** TTL for the server's own admin JWT. Longer than client tokens; re-minted lazily. */
-  private static readonly SERVER_JWT_TTL_SECONDS = 600;
-  private static readonly SKEW_SECONDS = 30;
 
   constructor(opts: {
     baseUrl: string;
@@ -140,13 +132,15 @@ export class CoordinatorClient {
     return { jwt, expiresAt };
   }
 
-  private async getServerJwt(): Promise<string> {
-    const now = Math.floor(Date.now() / 1000);
-    if (this.serverJwt && this.serverJwt.expiresAt - now > CoordinatorClient.SKEW_SECONDS) {
-      return this.serverJwt.jwt;
-    }
-    this.serverJwt = await this.mintToken(CoordinatorClient.SERVER_JWT_TTL_SECONDS);
-    return this.serverJwt.jwt;
+  /**
+   * Session and connection calls authenticate with the API key itself. The
+   * Coordinator refuses an unscoped server token for sessions another
+   * credential created (e.g. by an `acquireSession` override), so status,
+   * stop and connection calls 403'd on those; the API key owns every session
+   * on its account.
+   */
+  private serverAuthorization(): string {
+    return `Bearer ${this.apiKey}`;
   }
 
   /**
@@ -155,16 +149,9 @@ export class CoordinatorClient {
    * freeing a slot on a transient network error).
    */
   async getSessionState(sessionId: string): Promise<string | null> {
-    let jwt: string;
-    try {
-      jwt = await this.getServerJwt();
-    } catch {
-      return null;
-    }
-
     const res = await fetch(`${this.baseUrl}/sessions/${encodeURIComponent(sessionId)}/runtime`, {
       method: "GET",
-      headers: { Authorization: `Bearer ${jwt}`, ...this.versionHeaders() },
+      headers: { Authorization: this.serverAuthorization(), ...this.versionHeaders() },
     });
 
     if (res.status === 404) return "CLOSED";
@@ -184,12 +171,11 @@ export class CoordinatorClient {
    * `session_id`. Runs billing/quota checks against the server's API key.
    */
   async createSession(opts: { model: string; webrtcVersion: string }): Promise<string> {
-    const jwt = await this.getServerJwt();
     const res = await fetch(`${this.baseUrl}/sessions`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${jwt}`,
+        Authorization: this.serverAuthorization(),
         ...this.versionHeaders(),
       },
       body: JSON.stringify({
@@ -225,13 +211,12 @@ export class CoordinatorClient {
    * `connections_per_session` cap; the caller falls back to another/new session.
    */
   async createConnection(sessionId: string): Promise<number> {
-    const jwt = await this.getServerJwt();
     const endpoint = `/sessions/${encodeURIComponent(sessionId)}/transport/webrtc/connections`;
     const res = await fetch(`${this.baseUrl}${endpoint}`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${jwt}`,
+        Authorization: this.serverAuthorization(),
         "Reactor-WebRTC-Version": this.webrtcVersion,
       },
       body: JSON.stringify({ client_info: { sdk_version: "0.1.0", sdk_type: "js" } }),
@@ -252,12 +237,11 @@ export class CoordinatorClient {
 
   /** Force-close a session. Swallows "already gone" responses. */
   async stopSession(sessionId: string, reason = "queue: session time elapsed"): Promise<void> {
-    const jwt = await this.getServerJwt();
     const res = await fetch(`${this.baseUrl}/sessions/${encodeURIComponent(sessionId)}`, {
       method: "DELETE",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${jwt}`,
+        Authorization: this.serverAuthorization(),
         ...this.versionHeaders(),
       },
       body: JSON.stringify({ reason }),

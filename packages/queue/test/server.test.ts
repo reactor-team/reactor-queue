@@ -461,7 +461,7 @@ describe("token mint failure", () => {
   it("still seats a member whose token mint fails, leaving getJwt to retry", async () => {
     const h = makeHarness({ maxSessions: 1, usersPerSession: 2 });
     const a = await h.join("a");
-    await h.send(a, { type: "claim" }); // warms the server JWT and the session
+    await h.send(a, { type: "claim" }); // creates the session
     h.api.failTokensWith(500, "down");
 
     const b = await h.join("b");
