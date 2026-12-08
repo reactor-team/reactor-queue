@@ -30,6 +30,7 @@ describe("resolveConfig — defaults", () => {
     expect(c.warningBeforeMs).toBe(30_000);
     expect(c.tokenTtlSeconds).toBe(60);
     expect(c.pollIntervalMs).toBe(15_000);
+    expect(c.maxClaimInputBytes).toBe(1024);
     expect(c.webrtcVersion).toBe("1.0");
     expect(c.apiVersion).toBe(1);
     expect(c.coordinatorUrl).toBe("https://api.reactor.inc");
@@ -119,6 +120,16 @@ describe("resolveConfig — allowedOrigins list", () => {
       { RQ_ALLOWED_ORIGINS: " , " }
     );
     expect(c.allowedOrigins).toEqual(["https://c.com"]);
+  });
+});
+
+describe("resolveConfig — maxClaimInputBytes", () => {
+  it("reads RQ_MAX_CLAIM_INPUT_BYTES over the config value", () => {
+    expect(resolveConfig({ ...base, maxClaimInputBytes: 256 }, {}).maxClaimInputBytes).toBe(256);
+    expect(
+      resolveConfig({ ...base, maxClaimInputBytes: 256 }, { RQ_MAX_CLAIM_INPUT_BYTES: "4096" })
+        .maxClaimInputBytes
+    ).toBe(4096);
   });
 });
 

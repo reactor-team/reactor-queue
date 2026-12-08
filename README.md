@@ -394,7 +394,9 @@ before expiry.
 | `reason`                  | `rejected` / `expired` / `error` | Display or logging                                 |
 
 Actions: `connect`, `leave`, `rejoin`, `claim`, `endSession`, `getJwt` (stable
-reference — pass directly to the SDK).
+reference — pass directly to the SDK). `claim(input?)` optionally carries small
+per-user JSON to a custom `acquireSession` (see
+[Overriding session lifecycle](#overriding-session-lifecycle)).
 
 `idle` means "not in the queue", and `leave()` returns there too. The client
 doesn't distinguish "never joined" from "left after a session"; if you want a
@@ -431,6 +433,7 @@ retuned without a code change. Values resolve **default → `createReactorQueueS
 | `RQ_WARNING_BEFORE_MS`           | `warningBeforeMs`           | `30000`                   | Lead time for `time_warning`                                                                                       |
 | `RQ_TOKEN_TTL_SECONDS`           | `tokenTtlSeconds`           | `60`                      | Minted JWT lifetime                                                                                                |
 | `RQ_POLL_INTERVAL_MS`            | `pollIntervalMs`            | `15000`                   | Session reconciliation cadence                                                                                     |
+| `RQ_MAX_CLAIM_INPUT_BYTES`       | `maxClaimInputBytes`        | `1024`                    | Largest `claim(input)` accepted, in UTF-8 bytes of its JSON; larger claims get `invalid_claim_input`               |
 | `RQ_COORDINATOR_URL`             | `coordinatorUrl`            | `https://api.reactor.inc` | Reactor API base URL                                                                                               |
 | `RQ_API_VERSION`                 | `apiVersion`                | `1`                       | `Reactor-API-Version` header                                                                                       |
 | `RQ_STOP_SESSIONS`               | `stopSessionsOnExpiry`      | `true`                    | `DELETE` session on expiry                                                                                         |
@@ -604,6 +607,20 @@ createReactorQueueServer({
 
 - `acquireSession` runs on the first `claim()` of a session — never during grace,
   so an abandoned admission never acquires anything.
+- `acquireSession` also receives `input`: whatever that first member passed to
+  `claim(input)` (any JSON value up to `maxClaimInputBytes`), or `undefined`. Use
+  it for per-user settings that can only be set at session creation:
+
+  ```ts
+  // client: q.claim({ character: "witch" })
+  acquireSession: async ({ model, input }) => {
+    const { character } = (input ?? {}) as { character?: string };
+    return createSessionWithPortrait(model, portraitFor(character));
+  },
+  ```
+
+  The input is not stored, echoed to other members, or shown to admins.
+
 - `releaseSession` runs each time a member leaves (timeout, disconnect, end, kick),
   with `userId` (the connection that left) and `lastMember`. Use `lastMember` to
   decide whether to tear the session down or leave it running for any remaining

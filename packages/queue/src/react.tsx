@@ -10,6 +10,7 @@ import {
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { ReactorQueueClient } from "./client";
+import type { ClaimInput } from "./protocol";
 import { INITIAL_STATE, type QueueState, type ReactorQueueClientOptions } from "./types";
 
 /** Stable action surface exposed alongside queue state. */
@@ -17,7 +18,8 @@ export interface QueueActions {
   connect: () => void;
   leave: () => void;
   rejoin: () => void;
-  claim: () => void;
+  /** Optional `input` reaches the server's `acquireSession` override. */
+  claim: (input?: ClaimInput) => void;
   endSession: () => void;
   /** Resolver to pass straight into the Reactor SDK's `getJwt` prop. */
   getJwt: () => Promise<string>;
@@ -67,7 +69,7 @@ export function ReactorQueueProvider({ children, ...options }: ReactorQueueProvi
       connect: () => client.connect(),
       leave: () => client.leave(),
       rejoin: () => client.rejoin(),
-      claim: () => client.claim(),
+      claim: (input) => client.claim(input),
       endSession: () => client.endSession(),
       getJwt: client.getJwt,
     }),
@@ -133,4 +135,5 @@ export function useReactorQueueClient(): ReactorQueueClient {
 }
 
 export type { QueueState, QueuePhase, ReactorQueueClientOptions } from "./types";
+export type { ClaimInput, JsonValue } from "./protocol";
 export { ReactorQueueClient } from "./client";

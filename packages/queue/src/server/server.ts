@@ -7,6 +7,7 @@ import {
   type AdminLogEntry,
   type AdminLogLevel,
   type AdminServerMessage,
+  type ClaimInput,
   type ServerMessage,
 } from "../protocol";
 import { buildAdminSnapshot } from "./admin-snapshot";
@@ -43,6 +44,26 @@ function describeError(error: unknown): { message: string; data?: Record<string,
     };
   }
   return { message: String(error) };
+}
+
+const INVALID = Symbol("invalid_claim_input");
+
+/**
+ * Check a member's claim input against the size cap. It arrives JSON-parsed off
+ * the wire, so it is JSON already; re-serializing measures it as the override
+ * will see it. Absent input is `undefined`, never an error.
+ */
+function checkClaimInput(raw: unknown, maxBytes: number): ClaimInput | undefined | typeof INVALID {
+  if (raw === undefined) return undefined;
+  let json: string | undefined;
+  try {
+    json = JSON.stringify(raw);
+  } catch {
+    return INVALID;
+  }
+  if (json === undefined) return INVALID;
+  if (new TextEncoder().encode(json).length > maxBytes) return INVALID;
+  return raw as ClaimInput;
 }
 
 /** Per admitted member. Lives in durable storage under `member:<connId>`. */
@@ -132,8 +153,8 @@ export function createReactorQueueServer(
      * Obtain a session id for a slot's first claim. Uses the configured
      * `acquireSession` override, or creates one via the Reactor API by default.
      */
-    private async runAcquire(model: string): Promise<string> {
-      if (this.config.acquireSession) return this.config.acquireSession({ model });
+    private async runAcquire(model: string, input: ClaimInput | undefined): Promise<string> {
+      if (this.config.acquireSession) return this.config.acquireSession({ model, input });
       return this.api.createSession({ model, webrtcVersion: this.config.webrtcVersion });
     }
 
@@ -772,7 +793,7 @@ export function createReactorQueueServer(
           case "claim": {
             const member = await this.getMember(sender.id);
             if (member && !member.claimed && !member.claiming) {
-              await this.claimMember(sender.id, member);
+              await this.claimMember(sender.id, member, msg.input);
             }
             break;
           }
@@ -1004,8 +1025,26 @@ export function createReactorQueueServer(
      * new one), start the full session timer, and hand back the `sessionId` +
      * server-minted `connectionId` to attach with. The server owns both, so the
      * client only adopts — it never creates or stops anything.
+     *
+     * `rawInput` is the member's `claim(input)`. It is only passed through to
+     * `acquireSession` and never stored, echoed to members, or shown to admins.
      */
-    private async claimMember(connId: string, member: MemberData): Promise<void> {
+    private async claimMember(
+      connId: string,
+      member: MemberData,
+      rawInput: unknown
+    ): Promise<void> {
+      const input = checkClaimInput(rawInput, this.config.maxClaimInputBytes);
+      if (input === INVALID) {
+        // Rejected before acquiring anything; the member stays admitted and may retry.
+        this.sendTo(connId, { type: "error", message: "invalid_claim_input" });
+        this.log("warn", "claim_input_rejected", "Rejected an invalid or oversized claim input", {
+          connId,
+          data: { maxClaimInputBytes: this.config.maxClaimInputBytes },
+        });
+        return;
+      }
+
       // Mark mid-claim *before* the first yield. Acquiring a session and minting
       // a connection are network calls and the DO input gate is open across them,
       // so a duplicate `claim` could otherwise slip past the `!claimed` guard.
@@ -1014,7 +1053,7 @@ export function createReactorQueueServer(
       // the member).
       await this.setMember(connId, { ...member, claiming: true });
 
-      const placement = await this.placeMemberWithConnection(connId, member);
+      const placement = await this.placeMemberWithConnection(connId, member, input);
       if (!placement) {
         // No session could take the member (all at their connection cap, or
         // session creation failed). The admin log already carries the
@@ -1072,7 +1111,8 @@ export function createReactorQueueServer(
      */
     private async placeMemberWithConnection(
       connId: string,
-      member: MemberData
+      member: MemberData,
+      input: ClaimInput | undefined
     ): Promise<{ slotId: string; sessionId: string; connectionId: number } | null> {
       const candidates: string[] = [member.slotId];
       for (const [, slot] of await this.getAllSlots()) {
@@ -1082,7 +1122,7 @@ export function createReactorQueueServer(
       }
 
       for (const slotId of candidates) {
-        const minted = await this.mintConnectionOnSlot(connId, slotId);
+        const minted = await this.mintConnectionOnSlot(connId, slotId, input);
         if (minted) {
           await this.assignMemberToSlot(connId, member.slotId, slotId);
           return { slotId, ...minted };
@@ -1098,7 +1138,7 @@ export function createReactorQueueServer(
           createdAt: Date.now(),
         };
         await this.setSlot(newSlot);
-        const minted = await this.mintConnectionOnSlot(connId, newSlot.slotId);
+        const minted = await this.mintConnectionOnSlot(connId, newSlot.slotId, input);
         if (minted) {
           await this.assignMemberToSlot(connId, member.slotId, newSlot.slotId);
           return { slotId: newSlot.slotId, ...minted };
@@ -1120,7 +1160,8 @@ export function createReactorQueueServer(
      */
     private async mintConnectionOnSlot(
       connId: string,
-      slotId: string
+      slotId: string,
+      input: ClaimInput | undefined
     ): Promise<{ sessionId: string; connectionId: number } | null> {
       const slot = await this.getSlot(slotId);
       if (!slot) return null;
@@ -1128,7 +1169,7 @@ export function createReactorQueueServer(
       let sessionId = slot.sessionId;
       if (!sessionId) {
         try {
-          sessionId = await this.runAcquire(this.config.model);
+          sessionId = await this.runAcquire(this.config.model, input);
         } catch (err) {
           this.reportError("session_create_failed", err, { connId });
           return null;

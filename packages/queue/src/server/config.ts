@@ -1,9 +1,15 @@
-import { DEFAULTS, DEFAULT_ROOM } from "../protocol";
+import { DEFAULTS, DEFAULT_ROOM, type ClaimInput } from "../protocol";
 
 /** Passed to a custom {@link ReactorQueueServerConfig.acquireSession}. */
 export interface AcquireSessionContext {
   /** The configured model name. */
   model: string;
+  /**
+   * What the claiming member passed to `claim(input)`, or undefined if they
+   * passed nothing. Acquire runs once per session, so this is the input of the
+   * claim that created it; later members sharing the session are not seen.
+   */
+  input: ClaimInput | undefined;
 }
 
 /** Passed to a custom {@link ReactorQueueServerConfig.releaseSession}. */
@@ -52,6 +58,12 @@ export interface ReactorQueueServerConfig {
   tokenTtlSeconds?: number;
   /** How often to reconcile tracked sessions with Reactor, in ms. Env: `RQ_POLL_INTERVAL_MS`. */
   pollIntervalMs?: number;
+  /**
+   * Largest `claim(input)` accepted, in UTF-8 bytes of its JSON. A larger claim
+   * gets an `invalid_claim_input` error and acquires nothing. Env:
+   * `RQ_MAX_CLAIM_INPUT_BYTES`.
+   */
+  maxClaimInputBytes?: number;
 
   /** Reactor Coordinator base URL. Env: `RQ_COORDINATOR_URL`. Default `https://api.reactor.inc`. */
   coordinatorUrl?: string;
@@ -103,8 +115,8 @@ export interface ReactorQueueServerConfig {
    * Default: create one via the Reactor API (`POST /sessions`). Override to
    * source sessions from elsewhere — e.g. lease a pre-provisioned session from
    * another service that already has a different kind of client attached.
-   * Called once per session (the first member's claim). Not configurable via
-   * env — pass a function.
+   * Called once per session (the first member's claim), with that member's
+   * `claim(input)` as `input`. Not configurable via env — pass a function.
    */
   acquireSession?: AcquireSessionFn;
 
@@ -143,6 +155,7 @@ export interface ResolvedConfig {
   warningBeforeMs: number;
   tokenTtlSeconds: number;
   pollIntervalMs: number;
+  maxClaimInputBytes: number;
   coordinatorUrl: string;
   apiKey: string;
   apiVersion: number;
@@ -265,6 +278,11 @@ export function resolveConfig(config: ReactorQueueServerConfig, env: Env): Resol
       envNum(env, "RQ_POLL_INTERVAL_MS"),
       config.pollIntervalMs,
       DEFAULTS.pollIntervalMs
+    ),
+    maxClaimInputBytes: pickNum(
+      envNum(env, "RQ_MAX_CLAIM_INPUT_BYTES"),
+      config.maxClaimInputBytes,
+      DEFAULTS.maxClaimInputBytes
     ),
     coordinatorUrl: (
       envStr(env, "RQ_COORDINATOR_URL") ??

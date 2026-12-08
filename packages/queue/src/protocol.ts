@@ -39,6 +39,8 @@ export const DEFAULTS = {
   warningBeforeMs: 30_000,
   /** Lifetime requested for each minted Reactor JWT. Deliberately short. */
   tokenTtlSeconds: 60,
+  /** Largest `claim()` input the server accepts, in UTF-8 bytes of its JSON. */
+  maxClaimInputBytes: 1024,
   /**
    * How often the server re-checks tracked live sessions against the Reactor
    * API to catch sessions that ended without a clean `session_ended`/close.
@@ -151,9 +153,27 @@ export type ServerMessage =
 // Client → Server messages
 // ─────────────────────────────────────────────────────────────────────────────
 
+/** Any value that survives a `JSON.stringify` / `JSON.parse` round trip unchanged. */
+export type JsonValue =
+  | string
+  | number
+  | boolean
+  | null
+  | JsonValue[]
+  | { [key: string]: JsonValue };
+
+/**
+ * Per-user data a member sends with `claim()`, e.g. `{ character: "witch" }`.
+ * Reaches a custom `acquireSession` when the claim creates the slot's session;
+ * capped by the server's `maxClaimInputBytes`.
+ */
+export type ClaimInput = JsonValue;
+
 /** "I'm actually entering the demo" — upgrades the grace window to the full session. */
 export interface ClaimMessage {
   type: "claim";
+  /** Omitted when `claim()` is called without input, keeping 0.0.5 servers unaffected. */
+  input?: ClaimInput;
 }
 
 /** Ask for a fresh JWT. The server only answers if you currently hold a slot. */

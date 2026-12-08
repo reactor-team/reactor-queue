@@ -254,6 +254,28 @@ describe("actions", () => {
     expect(client.getState().phase).toBe("starting");
   });
 
+  it("claim() without input sends no input field", () => {
+    const { client, socket } = connected();
+    client.claim();
+    expect(JSON.parse(socket.sent.at(-1)!)).toEqual({ type: "claim" });
+  });
+
+  it("claim(input) sends the input on the claim message", () => {
+    const { client, socket } = connected();
+    client.claim({ character: "witch" });
+    expect(JSON.parse(socket.sent.at(-1)!)).toEqual({
+      type: "claim",
+      input: { character: "witch" },
+    });
+  });
+
+  it("claim drops a click event passed as input (onClick={q.claim})", () => {
+    const { client, socket } = connected();
+    const click = { nativeEvent: {}, preventDefault: () => {}, target: {} };
+    client.claim(click as never);
+    expect(JSON.parse(socket.sent.at(-1)!)).toEqual({ type: "claim" });
+  });
+
   it("leave sends a leave, tears down, and returns to idle", () => {
     const { client, socket } = connected();
     socket.emitMessage({ type: "queue_position", position: 1, total: 1, active: 0, capacity: 1 });

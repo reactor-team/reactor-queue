@@ -509,6 +509,74 @@ describe("custom session lifecycle overrides", () => {
   });
 });
 
+describe("claim input", () => {
+  it("hands the claiming member's input to acquireSession", async () => {
+    const seen: unknown[] = [];
+    const h = makeHarness({
+      maxSessions: 1,
+      acquireSession: async ({ model, input }) => {
+        seen.push({ model, input });
+        return "leased-1";
+      },
+    });
+    const a = await h.join("a");
+    await h.send(a, { type: "claim", input: { character: "witch" } });
+
+    expect(seen).toEqual([{ model: "helios", input: { character: "witch" } }]);
+    expect(a.ofType("session_ready").at(-1)!.sessionId).toBe("leased-1");
+  });
+
+  it("passes undefined when the claim carries no input", async () => {
+    const seen: unknown[] = [];
+    const h = makeHarness({
+      maxSessions: 1,
+      acquireSession: async (ctx) => {
+        seen.push(ctx);
+        return "leased-1";
+      },
+    });
+    const a = await h.join("a");
+    await h.send(a, { type: "claim" });
+
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({ model: "helios" });
+    expect((seen[0] as { input?: unknown }).input).toBeUndefined();
+  });
+
+  it("rejects oversized input without acquiring, and the member can retry", async () => {
+    let acquires = 0;
+    const h = makeHarness({
+      maxSessions: 1,
+      maxClaimInputBytes: 32,
+      acquireSession: async () => {
+        acquires++;
+        return "leased-1";
+      },
+    });
+    const a = await h.join("a");
+    await h.send(a, { type: "claim", input: { character: "x".repeat(64) } });
+
+    expect(a.ofType("error").at(-1)).toMatchObject({ message: "invalid_claim_input" });
+    expect(a.types()).not.toContain("session_ready");
+    expect(acquires).toBe(0);
+    expect(h.api.countTo("/connections")).toBe(0);
+
+    await h.send(a, { type: "claim", input: { character: "witch" } });
+    expect(acquires).toBe(1);
+    expect(a.ofType("session_ready").at(-1)!.sessionId).toBe("leased-1");
+  });
+
+  it("the default POST /sessions path ignores input", async () => {
+    const h = makeHarness({ maxSessions: 1 });
+    const a = await h.join("a");
+    await h.send(a, { type: "claim", input: { character: "witch" } });
+
+    expect(a.ofType("session_ready").at(-1)!.sessionId).toBe("sess-1");
+    const create = h.api.calls.find((c) => c.method === "POST" && c.url.endsWith("/sessions"))!;
+    expect(JSON.stringify(create)).not.toContain("witch");
+  });
+});
+
 describe("admin mode", () => {
   async function admin(h: Harness, id: string) {
     const conn = h.room.register(new FakeConnection(id));

@@ -4,6 +4,7 @@ import {
   DEFAULTS,
   DEFAULT_ROOM,
   parseServerMessage,
+  type ClaimInput,
   type ClientMessage,
 } from "./protocol";
 import { INITIAL_STATE, type QueueState, type ReactorQueueClientOptions } from "./types";
@@ -157,9 +158,15 @@ export class ReactorQueueClient {
    * "I'm entering the demo now." The server creates the Reactor session and
    * replies with `session_ready` (carrying `sessionId`). Until then we sit in
    * `starting` so the UI can show a spinner; we do not have a `sessionId` yet.
+   *
+   * `input` is optional per-user data (JSON, small) handed to the server's
+   * `acquireSession` override when this claim creates the session.
    */
-  claim(): void {
-    this.send({ type: "claim" });
+  claim(input?: ClaimInput): void {
+    // `onClick={q.claim}` passes the click event as `input`; it is not claim data.
+    if (isEventLike(input)) input = undefined;
+    // Omit the field entirely so a no-arg claim is byte-identical to 0.0.5.
+    this.send(input === undefined ? { type: "claim" } : { type: "claim", input });
     if (this.state.phase === "admitted") {
       this.setState({ phase: "starting", secondsLeft: null });
     }
@@ -441,4 +448,14 @@ export class ReactorQueueClient {
       this.retryTimer = null;
     }
   }
+}
+
+function isEventLike(value: unknown): boolean {
+  if (typeof value !== "object" || value === null) return false;
+  if (typeof Event !== "undefined" && value instanceof Event) return true;
+  // React synthetic events wrap the DOM event in `nativeEvent`.
+  return (
+    "nativeEvent" in value &&
+    typeof (value as { preventDefault?: unknown }).preventDefault === "function"
+  );
 }

@@ -62,6 +62,21 @@ describe("ReactorQueueProvider", () => {
     expect(latest).toBe(first);
   });
 
+  it("forwards claim input from the hook to the server", () => {
+    renders.length = 0;
+    render(
+      <ReactorQueueProvider host="queue.test">
+        <Probe />
+      </ReactorQueueProvider>
+    );
+    const socket = lastSocket();
+    act(() => renders.at(-1)!.claim({ character: "witch" }));
+    expect(JSON.parse(socket.sent.at(-1)!)).toEqual({
+      type: "claim",
+      input: { character: "witch" },
+    });
+  });
+
   it("does not connect when autoConnect is false", () => {
     resetSockets();
     render(

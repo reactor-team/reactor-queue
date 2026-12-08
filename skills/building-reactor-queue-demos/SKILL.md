@@ -234,7 +234,7 @@ countdowns, its own PartyKit room). Use it as the reference.
 
 Vanilla (no React): `new ReactorQueueClient({ host, autoConnect: true })`, then
 `client.subscribe(s => ...)`, `client.getJwt`, `s.sessionId` for attach,
-`client.claim()`, `client.leave()`.
+`client.claim()` (or `client.claim(input)`, see lifecycle overrides), `client.leave()`.
 
 ### Phases (`QueueState.phase`)
 
@@ -283,6 +283,7 @@ wins). The API key MUST come from a secret, never code.
 | `RQ_WARNING_BEFORE_MS`           | `warningBeforeMs`           | `30000`                   | lead time for `time_warning`                 |
 | `RQ_TOKEN_TTL_SECONDS`           | `tokenTtlSeconds`           | `60`                      | minted JWT lifetime (keep short)             |
 | `RQ_POLL_INTERVAL_MS`            | `pollIntervalMs`            | `15000`                   | session reconciliation cadence               |
+| `RQ_MAX_CLAIM_INPUT_BYTES`       | `maxClaimInputBytes`        | `1024`                    | cap on `claim(input)` JSON, in UTF-8 bytes   |
 | `RQ_COORDINATOR_URL`             | `coordinatorUrl`            | `https://api.reactor.inc` | Reactor API base                             |
 | `RQ_API_VERSION`                 | `apiVersion`                | `1`                       | `Reactor-API-Version` header                 |
 | `RQ_STOP_SESSIONS`               | `stopSessionsOnExpiry`      | `true`                    | `DELETE` session on expiry (default release) |
@@ -359,6 +360,25 @@ Mental model for these:
   stores it; `release` is a notification, the queue removes the member/slot itself.
   There is **no synchronization to do** inside the callbacks.
 - **`acquire` runs once per session** (first member's claim), never during grace.
+- **Per-user session input:** when a session can only be configured at creation
+  (e.g. an avatar portrait in the starting input), have the member pass it with
+  `claim(input)`; it arrives as `acquireSession({ model, input })`. `input` is any
+  JSON value up to `maxClaimInputBytes` (default 1024); a larger one gets an
+  `error` (`invalid_claim_input`) and acquires nothing. It is `undefined` when
+  `claim()` had no argument, and only the claim that creates the session is seen
+  (later members sharing it are not). It is not stored, echoed, or shown to admins.
+
+  ```tsx
+  // client
+  <button onClick={() => q.claim({ character: "witch" })}>Enter</button>;
+
+  // server
+  acquireSession: async ({ model, input }) => {
+    const { character } = (input ?? {}) as { character?: string };
+    return createSessionWithPortrait(model, portraitFor(character));
+  },
+  ```
+
 - **Every session-stop path funnels through `release`** — a member timing out, a
   disconnect, `endSession()`, an admin "Close session", an admin kick, and the
   reconcile poll all call `releaseSession`. Branch on `lastMember` to decide
